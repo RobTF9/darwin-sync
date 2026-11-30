@@ -1,0 +1,242 @@
+{
+  "id": "poBA3cOcBGPDJJfS",
+  "name": "ParticipantProfile",
+  "description": "Sub-workflow tool for Darwin, Galapagos and the pre-session brief: product facts about one email from BigQuery n8n-telemetry (instances, 28-day production activity, onboarding survey, NPS) plus earlier research sessions. Facts only. DWN-90.",
+  "nodes": [
+    {
+      "id": "79203d0c-5631-4d4f-abcf-dfc47ba6b598",
+      "name": "Sub",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        96
+      ],
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "email",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "983a2899-978c-40fc-9e0c-137a23642cd5",
+      "name": "Normalize Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        96
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// DWN-90: normalize and validate the email before it goes to BigQuery (it is also a named query parameter).\nconst email = String($input.first().json.email ?? '').trim().toLowerCase();\nconst valid = /^[^\\s@'\"\\\\`;]+@[^\\s@'\"\\\\`;]+\\.[^\\s@'\"\\\\`;]+$/.test(email) && email.length <= 254;\nreturn [{ json: { email, valid } }];"
+      }
+    },
+    {
+      "id": "5a5ca4f2-e968-4e42-86db-2969f787b334",
+      "name": "Valid Email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        96
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.valid }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "b94fa805-881c-4fd3-b693-cbe2639cfe71",
+      "name": "Profile Query",
+      "type": "n8n-nodes-base.googleBigQuery",
+      "typeVersion": 2.2,
+      "position": [
+        672,
+        0
+      ],
+      "parameters": {
+        "authentication": "serviceAccount",
+        "resource": "database",
+        "operation": "executeQuery",
+        "projectId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "n8n-telemetry"
+        },
+        "sqlQuery": "-- DWN-90 ParticipantProfile: facts about one email. Parameter: @email.\nWITH u AS (\n  SELECT user_id, instance_id, is_owner, created_at, survey_responded_at, survey_deployment, role, company_size,\n    company_industry, automation_goal, technical_skills, ai_tools, knows_automation_goal, prior_n8n_use, acquisition_source\n  FROM `n8n-telemetry.marts.dim_users`\n  WHERE LOWER(TRIM(email)) = LOWER(TRIM(@email))\n),\nids AS (\n  SELECT instance_id, LOGICAL_OR(IFNULL(is_owner, FALSE)) AS is_owner\n  FROM u WHERE instance_id IS NOT NULL GROUP BY instance_id\n),\nperson_users AS (\n  SELECT DISTINCT user_id FROM u\n),\nseen AS (\n  -- One person can have several user rows on one instance. Take the first one.\n  SELECT instance_id, DATE(MIN(created_at)) AS person_started\n  FROM u WHERE instance_id IS NOT NULL GROUP BY instance_id\n),\nact AS (\n  SELECT f.instance_id,\n    COUNT(DISTINCT IF(f.prod_success_count_clean > 0 AND pu.user_id IS NOT NULL, f.workflow_id, NULL)) AS person_prod_workflows_28d,\n    SUM(IF(pu.user_id IS NOT NULL, IFNULL(f.prod_success_count, 0) + IFNULL(f.prod_error_count, 0), 0)) AS person_prod_executions_28d,\n    COUNT(DISTINCT IF(f.prod_success_count_clean > 0, f.workflow_id, NULL)) AS instance_prod_workflows_28d,\n    SUM(IFNULL(f.prod_success_count, 0) + IFNULL(f.prod_error_count, 0)) AS instance_prod_executions_28d\n  FROM `n8n-telemetry.marts.fct_workflow_executions_daily` f\n  JOIN ids USING (instance_id)\n  LEFT JOIN person_users pu ON pu.user_id = f.user_id\n  WHERE f.execution_date >= DATE_SUB(CURRENT_DATE(), INTERVAL 28 DAY)\n  GROUP BY f.instance_id\n),\nperson AS (\n  SELECT company_name, company_account_type, COALESCE(sfdc_account_id, rosetta_primary_account_id) AS account_id,\n    user_id, power_user_since, workflows_created\n  FROM `n8n-telemetry.marts.dim_cio_person`\n  WHERE email = LOWER(TRIM(@email))\n  LIMIT 1\n),\nlifetime AS (\n  -- marts.dim_cio_person keeps these facts for one instance of the person only.\n  SELECT SPLIT(user_id, '#')[OFFSET(0)] AS instance_id,\n    DATE(power_user_since) AS person_power_user_since,\n    workflows_created AS person_workflows_created\n  FROM person\n  WHERE user_id IS NOT NULL\n),\nteam AS (\n  -- One person can have several user rows with the same email (cloud). Count people, not rows.\n  SELECT d.instance_id, COUNT(DISTINCT COALESCE(LOWER(TRIM(d.email)), d.user_id)) AS users_on_instance\n  FROM `n8n-telemetry.marts.dim_users` d\n  JOIN ids USING (instance_id)\n  GROUP BY d.instance_id\n),\ninst AS (\n  SELECT ids.instance_id, i.deployment, i.offering, i.current_plan_name AS plan_name,\n    IF(i.deployment = 'cloud', i.subscription_status, NULL) AS cloud_subscription_status,\n    IF(i.deployment = 'cloud', i.cloud_username, NULL) AS cloud_instance_name,\n    i.product_country AS country,\n    i.instance_first_seen_date AS first_seen, i.instance_last_seen_date AS last_seen,\n    ids.is_owner, t.users_on_instance,\n    s.person_started, l.person_power_user_since, l.person_workflows_created,\n    IFNULL(a.person_prod_workflows_28d, 0) AS person_prod_workflows_28d,\n    IFNULL(a.person_prod_executions_28d, 0) AS person_prod_executions_28d,\n    IFNULL(a.instance_prod_workflows_28d, 0) AS instance_prod_workflows_28d,\n    IFNULL(a.instance_prod_executions_28d, 0) AS instance_prod_executions_28d\n  FROM ids\n  LEFT JOIN `n8n-telemetry.marts.dim_instances` i USING (instance_id)\n  LEFT JOIN act a USING (instance_id)\n  LEFT JOIN lifetime l USING (instance_id)\n  LEFT JOIN seen s USING (instance_id)\n  LEFT JOIN team t USING (instance_id)\n),\nsf AS (\n  SELECT s.account_name, s.account_type, COALESCE(s.enriched_industry, s.industry) AS industry, s.number_of_employees\n  FROM `n8n-telemetry.marts.dim_salesforce_account_daily` s\n  JOIN person p ON s.account_id = p.account_id\n  WHERE s.day >= DATE_SUB(CURRENT_DATE(), INTERVAL 7 DAY)\n  QUALIFY ROW_NUMBER() OVER (PARTITION BY s.account_id ORDER BY s.day DESC) = 1\n),\nnps_scores AS (\n  SELECT n.response_date, n.nps_score, n.instance_id\n  FROM `n8n-telemetry.marts.fct_nps_survey_responses` n\n  JOIN u USING (user_id)\n),\nnps_comments AS (\n  SELECT DATE(r.timestamp) AS response_date, SAFE_CAST(NULLIF(r.nps, '') AS INT64) AS nps_score, TRIM(r.feedback) AS comment\n  FROM `n8n-telemetry.rudder_schema.user_responded_value_survey_feedback` r\n  JOIN u USING (user_id)\n  WHERE TRIM(IFNULL(r.feedback, '')) != ''\n)\nSELECT TO_JSON_STRING(t) AS profile_json FROM (\nSELECT\n  LOWER(TRIM(@email)) AS email,\n  (SELECT COUNT(*) FROM inst) AS instance_count,\n  (SELECT COUNTIF(deployment = 'cloud') FROM inst) AS cloud_instance_count,\n  (SELECT COUNTIF(deployment = 'self_hosted') FROM inst) AS self_hosted_instance_count,\n  (SELECT COUNTIF(instance_prod_workflows_28d > 0) FROM inst) AS instances_with_prod_activity_28d,\n  (SELECT AS STRUCT COALESCE(sf.account_name, p.company_name) AS name, COALESCE(sf.account_type, p.company_account_type) AS account_type,\n      sf.industry, sf.number_of_employees\n   FROM person p LEFT JOIN sf ON TRUE\n   WHERE COALESCE(sf.account_name, p.company_name) IS NOT NULL) AS company,\n  ARRAY(SELECT AS STRUCT * FROM inst ORDER BY instance_prod_executions_28d DESC, last_seen DESC LIMIT 10) AS instances,\n  (SELECT AS STRUCT survey_responded_at, survey_deployment, role, company_size, company_industry, automation_goal,\n      technical_skills, ai_tools, knows_automation_goal, prior_n8n_use, acquisition_source\n   FROM u WHERE survey_responded_at IS NOT NULL ORDER BY survey_responded_at DESC LIMIT 1) AS onboarding_survey,\n  ARRAY(SELECT AS STRUCT response_date, nps_score FROM nps_scores ORDER BY response_date DESC LIMIT 5) AS nps_scores,\n  ARRAY(SELECT AS STRUCT response_date, nps_score, comment FROM nps_comments ORDER BY response_date DESC LIMIT 5) AS nps_comments\n) t\n",
+        "options": {
+          "queryParameters": {
+            "namedParameters": [
+              {
+                "name": "email",
+                "value": "={{ $json.email }}"
+              }
+            ]
+          },
+          "maximumBytesBilled": "60000000000",
+          "timeoutMs": 120000
+        }
+      },
+      "credentials": {
+        "googleApi": {
+          "id": "0pCOXJXMqCYd7C37",
+          "name": "BigQuery n8n Service Account"
+        }
+      }
+    },
+    {
+      "id": "99a80597-07ec-4471-a4b5-8624de1bef7d",
+      "name": "Earlier Sessions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        896,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT session_type, organizer_name, starts_at, followup_status\nFROM calendar_research_sessions\nWHERE lower(participant_email) = $1\n  AND canceled_at IS NULL\n  AND starts_at < now()\n  AND coalesce(is_mock, false) = false\nORDER BY starts_at DESC\nLIMIT 10;",
+        "options": {
+          "queryReplacement": "={{ [$('Normalize Email').first().json.email] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Av2ehn3RdLrlzohO",
+          "name": "Supabase Postgres"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "1e72cf51-549d-4f2a-b284-46a21c662705",
+      "name": "Shape Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// DWN-90: shape the facts. Facts only, no interpretation. Missing data is stated in data_notes.\nconst email = $('Normalize Email').first().json.email;\nconst raw = $('Profile Query').first().json.profile_json;\nconst p = raw ? JSON.parse(raw) : {};\nconst instances = p.instances || [];\nconst company = p.company || null;\nconst sessions = $('Earlier Sessions').all()\n  .map(i => i.json)\n  .filter(r => r && r.starts_at)\n  .map(r => ({ date: r.starts_at, session_type: r.session_type, host: r.organizer_name, followup_status: r.followup_status || null }));\n\nconst notes = [];\nif (!p.instance_count) {\n  notes.push('No n8n user with this email in product telemetry. The person can use a different email, or their instance does not send telemetry.');\n} else {\n  if (p.self_hosted_instance_count > 0) notes.push('Self-hosted facts come only from instances that send telemetry. Self-hosted plan names are self-reported.');\n  if (p.instance_count > instances.length) notes.push(`Only ${instances.length} of ${p.instance_count} instances are listed (most active first).`);\n  if (instances.length > 1) notes.push('person_power_user_since and person_workflows_created are known for one instance only. They are null for the other instances.');\n  if (instances.some(i => (i.users_on_instance || 0) > 1)) notes.push('On shared instances, person_* numbers count only the workflows that this person created. instance_* numbers count all users on the instance.');\n}\nif (!company) notes.push('No company found in Salesforce or from the email domain.');\nelse if (company.industry == null && company.number_of_employees == null) notes.push('Salesforce has no industry or employee count for this company.');\nif (!p.onboarding_survey) notes.push('No onboarding survey answers.');\nif (!(p.nps_scores || []).length) notes.push('No NPS answers.');\nif (!sessions.length) notes.push('No earlier research sessions booked through Calendly.');\n\nreturn [{ json: {\n  email,\n  found: (p.instance_count || 0) > 0,\n  company,\n  instance_count: p.instance_count || 0,\n  cloud_instance_count: p.cloud_instance_count || 0,\n  self_hosted_instance_count: p.self_hosted_instance_count || 0,\n  instances_with_prod_activity_28d: p.instances_with_prod_activity_28d || 0,\n  instances,\n  onboarding_survey: p.onboarding_survey || null,\n  nps_scores: p.nps_scores || [],\n  nps_comments: p.nps_comments || [],\n  earlier_research_sessions: sessions,\n  data_notes: notes,\n  definitions: {\n    company: 'Salesforce account linked to the person (contact or lead), or else the account matched by the email domain. account_type, industry and number_of_employees come from Salesforce.',\n    person_prod_workflows_28d: 'Workflows that this person created, with one or more successful production executions in the last 28 days. Instance AI test runs are not counted.',\n    person_prod_executions_28d: 'Production executions (success and error) in the last 28 days, of workflows that this person created.',\n    instance_prod_workflows_28d: 'The same as person_prod_workflows_28d, for all users on the instance.',\n    instance_prod_executions_28d: 'The same as person_prod_executions_28d, for all users on the instance.',\n    person_workflows_created: 'Workflows that this person saved on this instance, all time. Known for one instance only.',\n    person_started: 'First date that telemetry saw this person on this instance (the first of all user rows of this email).',\n    person_power_user_since: 'Date when the 10th workflow of this person had a successful production execution. Null: not a power user, or not known for this instance.',\n    users_on_instance: 'People that telemetry knows on the instance. One person with several user rows counts once.',\n    country: 'Country of the instance, from the browser IP address.',\n    cloud_instance_name: 'Cloud only: the name in <name>.app.n8n.cloud. Null for self-hosted.',\n    offering: 'How the plan is sold: community, self_serve, enterprise or embed. Null when the plan is not verified.',\n    cloud_subscription_status: 'Cloud only: paying, trialing, cancelled, churned and so on. Null for self-hosted.',\n    first_seen_last_seen: 'First and last date that telemetry saw the instance.',\n    is_owner: 'The person is the owner of the instance (set up the instance or was the first user).',\n    source: 'BigQuery n8n-telemetry marts (product telemetry and Salesforce), and calendar_research_sessions for earlier sessions.'\n  }\n} }];"
+      }
+    },
+    {
+      "id": "09b078df-4d05-4fba-901f-35dd97000d80",
+      "name": "Invalid Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        192
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: { email: $('Normalize Email').first().json.email, found: false, error: 'This is not a valid email address. Give one email address, for example name@example.com.' } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Sub": {
+      "main": [
+        [
+          {
+            "node": "Normalize Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Email": {
+      "main": [
+        [
+          {
+            "node": "Valid Email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid Email?": {
+      "main": [
+        [
+          {
+            "node": "Profile Query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Invalid Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Profile Query": {
+      "main": [
+        [
+          {
+            "node": "Earlier Sessions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Earlier Sessions": {
+      "main": [
+        [
+          {
+            "node": "Shape Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true
+  },
+  "triggerCount": 0,
+  "versionId": "e5687942-fe43-4951-bb28-1590fe47f34b",
+  "owner": {
+    "type": "team",
+    "teamId": "2uAQ2XYnaFVSte2z",
+    "teamName": "Darwin"
+  },
+  "parentFolderId": "wkVsUQ3LVUIdgVe0",
+  "isArchived": false,
+  "nodeGroups": []
+}

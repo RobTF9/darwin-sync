@@ -1284,7 +1284,8 @@
           "__rl": true,
           "value": "Gbnb6pVF0O783hUL",
           "mode": "list",
-          "cachedResultName": "PF Darwin Tool: Session Follow-up"
+          "cachedResultUrl": "/workflow/Gbnb6pVF0O783hUL",
+          "cachedResultName": "Darwin — PF Darwin Tool: Session Follow-up"
         },
         "workflowInputs": {
           "mappingMode": "defineBelow",
@@ -1337,14 +1338,6 @@
       ]
     },
     {
-      "id": "10ba9538-c144-4400-883b-bb91242328d3",
-      "name": "get_session",
-      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
-      "typeVersion": 2.2,
-      "position": [
-        -1776,
-        -496
-      ],
       "parameters": {
         "description": "Fetch full detail (summary, profile, persona) for ONE session by exact UUID — typically an ID from a `search` hit or the user. NOT for finding evidence, quotes, or themes: that's `search`.\n\nRetrieves full detail for a single session by ID.\n\nParameters:\n- id (string, required): Exact session UUID",
         "workflowId": {
@@ -1375,17 +1368,17 @@
           "attemptToConvertTypes": false,
           "convertFieldsToString": false
         }
-      }
-    },
-    {
-      "id": "d517c517-e605-4a9d-b9d2-fc85af18dc08",
-      "name": "get_project",
+      },
+      "id": "10ba9538-c144-4400-883b-bb91242328d3",
+      "name": "get_session",
       "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
       "typeVersion": 2.2,
       "position": [
-        -1648,
+        -1776,
         -496
-      ],
+      ]
+    },
+    {
       "parameters": {
         "description": "Retrieves full detail for a single project by ID including the research script.\n\nParameters:\n- id (string, required): Exact project UUID",
         "workflowId": {
@@ -1416,17 +1409,17 @@
           "attemptToConvertTypes": false,
           "convertFieldsToString": false
         }
-      }
-    },
-    {
-      "id": "7d832c5e-70f2-46c0-892e-ac875009893a",
-      "name": "get_scheduled_sessions",
+      },
+      "id": "d517c517-e605-4a9d-b9d2-fc85af18dc08",
+      "name": "get_project",
       "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
       "typeVersion": 2.2,
       "position": [
-        32,
+        -1648,
         -496
-      ],
+      ]
+    },
+    {
       "parameters": {
         "description": "Look up scheduled research-with-users sessions: who's running them and when. Covers BOTH kinds -- 'research' (one-off UXR interviews scheduled on internal calendars) and 'continuous_discovery' (the recurring Calendly research-with-n8n round-robin). Use for scheduling/logistics/stats questions like 'who is running research sessions this week', 'what's scheduled today', or 'how many continuous discovery sessions did we run last month' -- query this directly, do NOT use `search` for this (search looks at recorded session content/transcripts, not the schedule).\n\nCanceled sessions are excluded by default.\n\nParameters:\n- session_type (string, optional): 'research' or 'continuous_discovery'. Omit/blank to get both.\n- start_date (string, optional): ISO date YYYY-MM-DD. Defaults to today if omitted.\n- end_date (string, optional): ISO date YYYY-MM-DD, inclusive. Defaults to start_date if omitted.\n- include_canceled (string, optional): pass 'true' to include canceled sessions too (e.g. for a cancellation-stats question). Omit/blank to exclude them.",
         "workflowId": {
@@ -1490,17 +1483,17 @@
           "attemptToConvertTypes": false,
           "convertFieldsToString": false
         }
-      }
-    },
-    {
-      "id": "be040293-4964-4b2a-a6d8-818752297052",
-      "name": "enterprise_recruiting",
+      },
+      "id": "7d832c5e-70f2-46c0-892e-ac875009893a",
+      "name": "get_scheduled_sessions",
       "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
       "typeVersion": 2.2,
       "position": [
-        -1008,
-        -320
-      ],
+        32,
+        -496
+      ]
+    },
+    {
       "parameters": {
         "description": "Starts an ENTERPRISE research request: talking to users at enterprise customer accounts (often self-hosted) with approval from each account's CSM (Customer Success Manager). Use it INSTEAD of uxr_recruiting when the user wants to talk to enterprise customers, enterprise accounts, or customers through their CSM. Takes NO inputs: Slack channel, thread and user attach automatically — NEVER ask for them, and do not ask the user for any request details. The tool posts a short form in the thread (project description for the CSMs, number of accounts, criteria, Calendly link, session length); Darwin then asks each CSM and emails the users they name. After it succeeds, reply with ONE short sentence only (for example: 'Fill in the form above to start your enterprise request'). Never repeat the link or list the form fields.",
         "workflowId": {
@@ -1552,7 +1545,56 @@
           "attemptToConvertTypes": false,
           "convertFieldsToString": false
         }
-      }
+      },
+      "id": "be040293-4964-4b2a-a6d8-818752297052",
+      "name": "enterprise_recruiting",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        -1008,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Facts about ONE person from n8n product data, found by email address. Use it when the user asks about a person by email, for example \"Who is x@example.com?\" or \"Does x@example.com have more than one instance?\". If the user gives a name but no email, ask for the email.\n\nReturns: company (Salesforce), the person's n8n instances (most active first) with the person's own 28-day production activity and the instance totals, history (start date, power user date, workflows created), onboarding survey, NPS, earlier research sessions, data_notes and definitions.\n\nAnswer as a SHORT briefing, one line per bullet, in this shape (values from the most active instance, the first in the list):\n*<company name>*\n• *Company:* <industry>, about <employees> employees. <account type>\n• *n8n:* <Self-hosted or Cloud>, <plan>, <country>. <Owner or Member>, <N> users on the instance. If there is more than one instance, add: <N> instances in total, <M> with production runs in the last 28 days\n• *Experience:* since <Month YYYY of the earliest person_started>, power user since <Month YYYY>. <N> workflows created\n• *Last 28 days:* <N> production workflows, <N> runs (the person's own numbers, added up over the instances). On a shared instance, add (whole instance: <N> workflows, <N> runs)\n• *NPS:* <latest score> (<date>) \"<its comment>\"\n• *Earlier research sessions:* <count>, last on <date>\n\nRules:\n- Leave out a bullet, or a part of it, when the value is null or empty. Do not say what is missing. Exception: if found is false, say that there is no n8n account with this email.\n- Never list all instances. Give one line for the most active instance and the totals. Give more detail (each instance, survey answers, all NPS comments, data notes) only when the user asks.\n- Facts only. Do not interpret or label the person or an instance (no \"advanced user\", \"churn risk\", \"active\" or \"inactive\").\n- Do not take a name, a gender or other facts from the email address. Refer to the person as \"this person\", with they/them.\n- null means \"not known\": leave it out. Never report it as zero or \"none\".\n- Dates as \"9 Sep 2026\" or \"September 2026\". Round big numbers (134k, 1.2k).\n- NPS in this tool is linked to the person on purpose. You can show this person's NPS when you answer a question about this person. The rule that NPS responses are anonymous applies to NPS search results, not to this tool.\n- No intro sentence and no summary after the bullets.\n\nParameters:\n- email (string, required): one email address",
+        "workflowId": {
+          "__rl": true,
+          "value": "poBA3cOcBGPDJJfS",
+          "mode": "list",
+          "cachedResultName": "ParticipantProfile",
+          "cachedResultUrl": "/workflow/poBA3cOcBGPDJJfS"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "email": "={{ $fromAI('email', 'One email address of the person', 'string') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "email",
+              "displayName": "email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "id": "721f4f49-8c21-4332-9fa4-bcf98bd20376",
+      "name": "participant_profile",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        -880,
+        -320
+      ]
     }
   ],
   "connections": {
@@ -1912,6 +1954,17 @@
           }
         ]
       ]
+    },
+    "participant_profile": {
+      "ai_tool": [
+        [
+          {
+            "node": "darwin",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "settings": {
@@ -1924,7 +1977,7 @@
     "binaryMode": "separate"
   },
   "triggerCount": 0,
-  "versionId": "ec384f10-d930-4b8c-8dfb-0f9c39bc7bc0",
+  "versionId": "c777060f-0af8-49a1-94e2-ff042da07d87",
   "owner": {
     "type": "team",
     "teamId": "2uAQ2XYnaFVSte2z",

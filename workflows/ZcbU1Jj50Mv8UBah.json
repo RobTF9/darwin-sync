@@ -1,0 +1,573 @@
+{
+  "id": "ZcbU1Jj50Mv8UBah",
+  "name": "Participant Brief",
+  "description": "DWN-90: every minute, claims research sessions that start in the next 3 min and have no brief, runs ParticipantProfile, and DMs the host a short facts-only brief. Hosts from PF Config. Never publish on staging (live DMs).",
+  "nodes": [
+    {
+      "id": "fdb72641-4d6a-4bab-8805-a8d97eab32f9",
+      "name": "Every Minute (never publish on staging)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        224
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "815edafd-9964-4df5-83f9-26d6c3cd7849",
+      "name": "Load Config",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        224,
+        224
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "HfYVjOSLtPqfeYJb"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "512c33ba-0d10-4f41-8958-f80db680d6b9",
+      "name": "Claim Due Briefs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        448,
+        224
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- DWN-90: select and claim in one statement, so two runs can never send the same brief.\n-- $1: minutes before the start. $2: comma-separated host emails from PF Config hostAllowList, empty = all hosts.\nUPDATE calendar_research_sessions\nSET brief_status = 'claimed',\n    updated_at = now()\nWHERE id IN (\n  SELECT id FROM calendar_research_sessions\n  WHERE brief_status IS NULL\n    AND canceled_at IS NULL\n    AND coalesce(booking_status, 'active') = 'active'\n    AND participant_email IS NOT NULL\n    AND organizer_email IS NOT NULL\n    AND starts_at > now()\n    AND starts_at <= now() + make_interval(mins => $1::int)\n    AND ($2 = '' OR lower(organizer_email) = ANY(string_to_array($2, ',')))\n  FOR UPDATE SKIP LOCKED\n)\nAND brief_status IS NULL\nRETURNING id, lower(trim(participant_email)) AS participant_email, participant_name,\n  lower(trim(organizer_email)) AS organizer_email, organizer_name, title, session_type,\n  to_char(starts_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS starts_at;",
+        "options": {
+          "queryReplacement": "={{ [ '3', ($('Load Config').first().json.hostAllowList || []).join(',') ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Av2ehn3RdLrlzohO",
+          "name": "Supabase Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "b6018c67-cf4c-4364-8509-aeabc4db0394",
+      "name": "Has Session?",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        672,
+        224
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.participant_email ?? \"\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "18adbf4c-4acf-43f3-b382-38dfdb4f37d5",
+      "name": "Get Profile",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        896,
+        224
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "poBA3cOcBGPDJJfS"
+        },
+        "mode": "each",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "email": "={{ $json.participant_email }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "email",
+              "displayName": "email",
+              "type": "string",
+              "display": true,
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "103e07a8-eb8a-4dbb-809e-8496d003651d",
+      "name": "Build Brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        224
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// DWN-90: build the pre-session Slack brief for each claimed session.\n// Short on purpose (decision 12): one line per topic, facts only.\n// A topic or a value with no data is left out. No footer.\nconst cfg = $('Load Config').first().json;\nconst tz = cfg.timezone || 'Europe/Madrid';\nconst tag = cfg.mockMode ? '[MOCK] ' : '';\nconst esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst at = (d) => DateTime.fromISO(String(d)).setZone(tz);\nconst day = (d) => (d ? at(d).toFormat('d LLL yyyy') : null);\nconst month = (d) => (d ? at(d).toFormat('LLLL yyyy') : null);\n// Round big numbers: 134233 -> 134k, 1217 -> 1.2k, 152 -> 152.\nconst big = (v) => {\n  const n = Number(v);\n  if (n >= 1e6) return `${(n / 1e6).toFixed(1).replace(/\\.0$/, '')}M`;\n  if (n >= 1e4) return `${Math.round(n / 1e3)}k`;\n  if (n >= 1e3) return `${(n / 1e3).toFixed(1).replace(/\\.0$/, '')}k`;\n  return String(n);\n};\nconst count = (n, word) => `${Number(n) >= 1e3 ? 'about ' : ''}${big(n)} ${word}${Number(n) === 1 ? '' : 's'}`;\nconst exact = (n) => Number(n).toLocaleString('en-US');\nconst ROLE = { it: 'IT' };\nconst INDUSTRY = { personal: 'personal use' };\nconst has = (v) => v !== null && v !== undefined && v !== '';\nconst minDate = (a) => a.filter(Boolean).sort()[0] || null;\nconst first = (a) => a.find(has) ?? null;\n\nconst items = $input.all();\nconst sessions = $('Has Session?').all();\nconst out = [];\nfor (let i = 0; i < items.length; i++) {\n  const p = items[i].json || {};\n  let s;\n  try { s = $('Has Session?').itemMatching(i).json; } catch (e) { s = (sessions[i] || {}).json || {}; }\n  const profileOk = !p.error && typeof p.found === 'boolean';\n  const c = profileOk ? p.company : null;\n\n  const L = [];\n  const who = [s.participant_name || s.participant_email, c && c.name].filter(Boolean).map(esc).join(', ');\n  L.push(`${tag}*${who}* · session at ${at(s.starts_at).toFormat('HH:mm')}`);\n\n  if (!profileOk) {\n    L.push(`I could not load the product facts. Ask Darwin later: \"who is ${esc(s.participant_email)}\".`);\n  } else {\n    const sv = p.onboarding_survey || {};\n    // Company: Salesforce first. Without a Salesforce company, the survey answers.\n    if (c && (has(c.industry) || has(c.number_of_employees) || has(c.account_type))) {\n      const a = [c.industry, has(c.number_of_employees) ? `about ${exact(c.number_of_employees)} employees` : null].filter(has).join(', ');\n      const parts = [a, c.account_type].filter(has).map(esc);\n      if (has(sv.role)) parts.push(`Role: ${esc(ROLE[sv.role] || sv.role)}`);\n      L.push(`• *Company:* ${parts.join('. ')}`);\n    } else if (has(sv.company_size) || (has(sv.company_industry) && sv.company_industry !== 'other') || has(sv.role)) {\n      const parts = [\n        has(sv.company_industry) && sv.company_industry !== 'other' ? (INDUSTRY[sv.company_industry] || sv.company_industry) : null,\n        has(sv.company_size) ? `${sv.company_size} people` : null,\n        has(sv.role) ? `role: ${ROLE[sv.role] || sv.role}` : null,\n      ].filter(has).map(esc);\n      L.push(`• *Company (survey):* ${parts.join(', ')}`);\n    }\n\n    if (!p.found) {\n      L.push('• *n8n:* no n8n account with this email');\n    } else {\n      const xs = p.instances || [];\n      const m = xs[0] || {}; // most active instance (ParticipantProfile sorts by 28-day executions)\n      const plan = has(m.plan_name) ? `${m.plan_name}${has(m.cloud_subscription_status) ? ` (${m.cloud_subscription_status})` : ''}` : null;\n      const kind = m.deployment === 'cloud' ? 'Cloud' : 'Self-hosted';\n      const where = [String(m.plan_name || '').startsWith(kind) ? null : kind, plan, m.cloud_instance_name ? `${m.cloud_instance_name}.app.n8n.cloud` : null, m.country].filter(has).map(esc).join(', ');\n      let line = `• *n8n:* ${where}. ${m.is_owner ? 'Owner' : 'Member'}`;\n      if ((m.users_on_instance || 0) > 1) line += `, ${count(m.users_on_instance, 'user')} on the instance`;\n      if (p.instance_count > 1) line += `. ${p.instance_count} instances in total, ${p.instances_with_prod_activity_28d} with production runs in the last 28 days`;\n      L.push(line);\n\n      const since = minDate(xs.map((x) => x.person_started));\n      const power = minDate(xs.map((x) => x.person_power_user_since));\n      const created = first(xs.map((x) => x.person_workflows_created));\n      const e = [since ? `since ${month(since)}` : null, power ? `power user since ${month(power)}` : null].filter(Boolean).join(', ');\n      const exp = [e, has(created) ? `${count(created, 'workflow')} created` : null].filter(Boolean).join('. ');\n      if (exp) L.push(`• *Experience:* ${exp}`);\n\n      // The person's own numbers, added up over all listed instances.\n      const pw = xs.reduce((a, x) => a + Number(x.person_prod_workflows_28d || 0), 0);\n      const pe = xs.reduce((a, x) => a + Number(x.person_prod_executions_28d || 0), 0);\n      const active = xs.filter((x) => Number(x.instance_prod_workflows_28d) > 0);\n      let act = pw > 0 ? `${count(pw, 'production workflow')}, ${count(pe, 'run')}` : 'no production runs';\n      if (pw > 0 && active.length > 1) act += ` on ${active.length} instances`;\n      // Whole-instance numbers only when one instance is active and it is shared.\n      if (active.length === 1 && (active[0].users_on_instance || 0) > 1) {\n        act += ` (whole instance: ${count(active[0].instance_prod_workflows_28d, 'workflow')}, ${count(active[0].instance_prod_executions_28d, 'run')})`;\n      }\n      if (m.last_seen) act += `. Last seen ${day(m.last_seen)}`;\n      L.push(`• *Last 28 days:* ${act}`);\n    }\n\n    const nps = (p.nps_scores || [])[0];\n    if (nps) {\n      const cm = (p.nps_comments || []).find((x) => x.response_date === nps.response_date);\n      const quote = cm ? ` \"${esc(cm.comment.length > 140 ? cm.comment.slice(0, 137) + '...' : cm.comment)}\"` : '';\n      L.push(`• *NPS:* ${nps.nps_score} (${day(nps.response_date)})${quote}`);\n    }\n\n    const earlier = p.earlier_research_sessions || [];\n    if (earlier.length) L.push(`• *Earlier research sessions:* ${earlier.length}, last on ${day(earlier[0].date)}`);\n  }\n\n  out.push({\n    json: {\n      session_id: s.id,\n      host_email: s.organizer_email,\n      participant_email: s.participant_email,\n      profile_ok: profileOk,\n      profile_error: profileOk ? null : String(p.error?.message || p.error || 'no profile output').slice(0, 500),\n      text: L.join('\\n'),\n    },\n    pairedItem: { item: i },\n  });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "c87622ff-382a-403f-8fee-61c824499247",
+      "name": "Profile OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1344,
+        224
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.profile_ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "323e5a0f-65ae-40fd-bacc-fd464e54d3dc",
+      "name": "Find Host In Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1568,
+        144
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://slack.com/api/users.lookupByEmail",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "email",
+              "value": "={{ $json.host_email }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "BBkWcmrv3sWmNe1t",
+          "name": "Slack Bot"
+        }
+      }
+    },
+    {
+      "id": "79752cd9-bc59-4a52-816d-6b51fde2ca14",
+      "name": "Host In Slack?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1792,
+        144
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.ok === true && !!$json.user?.id }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "8e23d9a8-910f-4654-89d2-e3a663d2e52f",
+      "name": "Post Brief",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2016,
+        48
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json; charset=utf-8"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.user.id, text: $('Build Brief').item.json.text, unfurl_links: false, unfurl_media: false }) }}",
+        "options": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "BBkWcmrv3sWmNe1t",
+          "name": "Slack Bot"
+        }
+      }
+    },
+    {
+      "id": "156f2d62-46fa-4bab-9d41-635ac2158921",
+      "name": "Sent?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2240,
+        48
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.ok === true }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "c65c5742-832d-4cf7-b5b0-75d0c099f9c2",
+      "name": "Mark Sent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2464,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE calendar_research_sessions\nSET brief_status = 'sent', brief_sent_at = now(), updated_at = now()\nWHERE id = $1::uuid\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [ $('Build Brief').item.json.session_id ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Av2ehn3RdLrlzohO",
+          "name": "Supabase Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "3ece61a4-f7ae-4ef0-b304-79755207bded",
+      "name": "Mark Failed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2464,
+        336
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE calendar_research_sessions\nSET brief_status = 'failed', updated_at = now()\nWHERE id = $1::uuid\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [ $('Build Brief').item.json.session_id ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Av2ehn3RdLrlzohO",
+          "name": "Supabase Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "e906d9de-5863-4da6-bdb6-6fb673c66fba",
+      "name": "Mark Host Not Found",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2016,
+        240
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE calendar_research_sessions\nSET brief_status = 'host_not_found', updated_at = now()\nWHERE id = $1::uuid\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [ $('Build Brief').item.json.session_id ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "Av2ehn3RdLrlzohO",
+          "name": "Supabase Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    }
+  ],
+  "connections": {
+    "Load Config": {
+      "main": [
+        [
+          {
+            "node": "Claim Due Briefs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Due Briefs": {
+      "main": [
+        [
+          {
+            "node": "Has Session?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Session?": {
+      "main": [
+        [
+          {
+            "node": "Get Profile",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Profile": {
+      "main": [
+        [
+          {
+            "node": "Build Brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Brief": {
+      "main": [
+        [
+          {
+            "node": "Profile OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Profile OK?": {
+      "main": [
+        [
+          {
+            "node": "Find Host In Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Host In Slack": {
+      "main": [
+        [
+          {
+            "node": "Host In Slack?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Host In Slack?": {
+      "main": [
+        [
+          {
+            "node": "Post Brief",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Host Not Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Brief": {
+      "main": [
+        [
+          {
+            "node": "Sent?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sent?": {
+      "main": [
+        [
+          {
+            "node": "Mark Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every Minute (never publish on staging)": {
+      "main": [
+        [
+          {
+            "node": "Load Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "iDcm070UekOYt0f1"
+  },
+  "triggerCount": 0,
+  "versionId": "aaeab322-a221-4d72-b897-c3b918827aa9",
+  "owner": {
+    "type": "team",
+    "teamId": "2uAQ2XYnaFVSte2z",
+    "teamName": "Darwin"
+  },
+  "parentFolderId": null,
+  "isArchived": false,
+  "nodeGroups": [
+    {
+      "id": "42d50411-2544-4253-8fbd-f5450e9e920b",
+      "name": "Find due sessions",
+      "nodeIds": [
+        "815edafd-9964-4df5-83f9-26d6c3cd7849",
+        "512c33ba-0d10-4f41-8958-f80db680d6b9",
+        "b6018c67-cf4c-4364-8509-aeabc4db0394"
+      ],
+      "description": "Loads PF Config and claims sessions that start in the next 3 minutes and have no brief (one UPDATE, so two runs never send twice)."
+    },
+    {
+      "id": "78fe3b78-073c-44a1-a991-fbe0b8cc7d2c",
+      "name": "Build brief",
+      "nodeIds": [
+        "18adbf4c-4acf-43f3-b382-38dfdb4f37d5",
+        "103e07a8-eb8a-4dbb-809e-8496d003651d",
+        "c87622ff-382a-403f-8fee-61c824499247"
+      ],
+      "description": "Runs ParticipantProfile for each session and builds the facts-only Slack text."
+    }
+  ]
+}
