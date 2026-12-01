@@ -414,8 +414,8 @@
     },
     {
       "parameters": {
-        "content": "## UXR Send & Stamp (Workflow C)\nInputs: batch_id, email_subject, email_body, calendly_url, test_mode, bcc_email (optional).\n\n**SAFETY SWITCH:** *Load Config* reads `liveMode` (boolean) from UXR Config. Only `true` allows real sends; false, missing or any other value forces test mode: every recipient becomes `testRecipient`, the batch is capped at `testMaxRecipients`, the subject gets a `[TEST for <real email>]` prefix, the body a header, and NOTHING is written to Customer.io. Candidate rows end as `test_sent` (not `sent`) so the batch stays reusable.\n\n**BCC:** when `bcc_email` is set (the researcher ticked \"Also send me BCC email\" on the Slack preview), every email, test mode included, carries that address as BCC: one copy per invite. Empty or null = no BCC; a malformed address makes *Validate Send* refuse the whole run.\n\n**DUPLICATE GUARD:** *Get Recently Sent* loads the Candidates table (no filter: the Data Table node dropped an OR filter silently); *Prepare Recipients* keeps rows with status `sent` or `booked` and skips (a) emails sent within `cooldownDays` (covers the lag before Customer.io segment 260 refreshes and sent-but-unstamped rows), (b) the same email twice in one batch, (c) malformed addresses. *Skip Duplicate?* routes those rows straight to *Record Result* as `skipped_duplicate`, no email.\n\n**Live mode** (liveMode = true): per candidate, plain-text email (from/reply-to from Config), then Track API `PUT /api/v1/customers/cio_<cio_id>` with `_update: true` stamping `last_user_research_invite_date` (the n8n-prod workspace identifies by id, so email-based stamps would silently do nothing; rows without cio_id are sent but flagged). Rows end as `sent` / `failed`. `{{first_name}}` becomes the candidate's first name, or \"there\" when empty. Returns {success, sent, failed, skipped_duplicate, stamp_failed, details, test_mode}.\n\nRefuses to run if the body still contains {{calendly_link}} and no calendly_url is given.",
-        "height": 360,
+        "content": "## UXR Send & Stamp (Workflow C)\nCalled by the Interaction Handler (Run Send & Stamp) and by the UXR Send Test harness. Inputs: batch_id, email_subject, email_body, calendly_url, test_mode, bcc_email (optional). Returns {success, sent, failed, skipped_duplicate, stamp_failed, details, test_mode, message}.\n\n**Safety switch.** *Load Config* reads `liveMode` from UXR Config (n8n variable `uxr_recruiting_live_mode`). Only boolean `true` allows real sends. Anything else forces test mode: every email goes to `testRecipient`, at most `testMaxRecipients`, with a `[TEST for <real email>]` subject prefix and a header in the body. Test mode writes nothing to Customer.io, and rows end as `test_sent`, so the batch stays reusable. *Validate Send* refuses the run when the body has {{calendly_link}} but no calendly_url, or when bcc_email is not one valid address.\n\n**Reads.** *Get Staged Candidates* loads the rows of the batch with status `staged` (N items). *Get Recently Sent* (status `sent`) and *Get Recently Booked* (status `booked`) load the cooldown evidence: two reads, because the Data Table node dropped an OR filter silently. Both have **Execute Once** on: they read the whole table and do not depend on their input. Without it n8n runs them once per input item and the output grows to N x M x B items (a 300-person batch made a 394 MB execution and failed).\n\n**Duplicate guard.** *Prepare Recipients* skips (a) emails sent or booked within `cooldownDays` (covers the lag before Customer.io segment 260 refreshes and sent-but-unstamped rows), (b) the same email twice in one batch, (c) malformed addresses. *Skip Duplicate?* sends those rows straight to *Record Result* as `skipped_duplicate`, no email.\n\n**Send loop.** One plain-text email per person (from and reply-to from Config, BCC = bcc_email when set, test mode included). `{{first_name}}` becomes the first name, or \"there\" when empty. In live mode, Track API `PUT /api/v1/customers/cio_<cio_id>` with `_update: true` stamps `last_user_research_invite_date` (the workspace identifies by id, never by email). A failed stamp or a missing cio_id keeps the row `sent` and sets stamp_failed. Rows end as `sent`, `failed`, `test_sent` or `skipped_duplicate`. *Throttle* waits 1 s per email.",
+        "height": 440,
         "width": 792,
         "color": 4
       },
@@ -425,7 +425,7 @@
       "typeVersion": 1,
       "position": [
         -16,
-        -304
+        -384
       ]
     },
     {
@@ -484,7 +484,8 @@
         1120,
         0
       ],
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     },
     {
       "parameters": {
@@ -546,7 +547,8 @@
         },
         "returnAll": true
       },
-      "alwaysOutputData": true
+      "alwaysOutputData": true,
+      "executeOnce": true
     }
   ],
   "connections": {
@@ -791,7 +793,7 @@
     "binaryMode": "separate"
   },
   "triggerCount": 0,
-  "versionId": "dfca04a7-37eb-42ed-aa38-984304b6d706",
+  "versionId": "2218a650-75e8-4aab-943f-c7620174bc38",
   "owner": {
     "type": "team",
     "teamId": "2uAQ2XYnaFVSte2z",
