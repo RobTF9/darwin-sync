@@ -69,45 +69,6 @@
       }
     },
     {
-      "id": "b94fa805-881c-4fd3-b693-cbe2639cfe71",
-      "name": "Profile Query",
-      "type": "n8n-nodes-base.googleBigQuery",
-      "typeVersion": 2.2,
-      "position": [
-        672,
-        0
-      ],
-      "parameters": {
-        "authentication": "serviceAccount",
-        "resource": "database",
-        "operation": "executeQuery",
-        "projectId": {
-          "__rl": true,
-          "mode": "id",
-          "value": "n8n-telemetry"
-        },
-        "sqlQuery": "-- DWN-90 ParticipantProfile: facts about one email. Parameter: @email.\nWITH u AS (\n  SELECT user_id, instance_id, is_owner, created_at, survey_responded_at, survey_deployment, role, company_size,\n    company_industry, automation_goal, technical_skills, ai_tools, knows_automation_goal, prior_n8n_use, acquisition_source\n  FROM `n8n-telemetry.marts.dim_users`\n  WHERE LOWER(TRIM(email)) = LOWER(TRIM(@email))\n),\nids AS (\n  SELECT instance_id, LOGICAL_OR(IFNULL(is_owner, FALSE)) AS is_owner\n  FROM u WHERE instance_id IS NOT NULL GROUP BY instance_id\n),\nperson_users AS (\n  SELECT DISTINCT user_id FROM u\n),\nseen AS (\n  -- One person can have several user rows on one instance. Take the first one.\n  SELECT instance_id, DATE(MIN(created_at)) AS person_started\n  FROM u WHERE instance_id IS NOT NULL GROUP BY instance_id\n),\nact AS (\n  SELECT f.instance_id,\n    COUNT(DISTINCT IF(f.prod_success_count_clean > 0 AND pu.user_id IS NOT NULL, f.workflow_id, NULL)) AS person_prod_workflows_28d,\n    SUM(IF(pu.user_id IS NOT NULL, IFNULL(f.prod_success_count, 0) + IFNULL(f.prod_error_count, 0), 0)) AS person_prod_executions_28d,\n    COUNT(DISTINCT IF(f.prod_success_count_clean > 0, f.workflow_id, NULL)) AS instance_prod_workflows_28d,\n    SUM(IFNULL(f.prod_success_count, 0) + IFNULL(f.prod_error_count, 0)) AS instance_prod_executions_28d\n  FROM `n8n-telemetry.marts.fct_workflow_executions_daily` f\n  JOIN ids USING (instance_id)\n  LEFT JOIN person_users pu ON pu.user_id = f.user_id\n  WHERE f.execution_date >= DATE_SUB(CURRENT_DATE(), INTERVAL 28 DAY)\n  GROUP BY f.instance_id\n),\nperson AS (\n  SELECT company_name, company_account_type, COALESCE(sfdc_account_id, rosetta_primary_account_id) AS account_id,\n    user_id, power_user_since, workflows_created\n  FROM `n8n-telemetry.marts.dim_cio_person`\n  WHERE email = LOWER(TRIM(@email))\n  LIMIT 1\n),\nlifetime AS (\n  -- marts.dim_cio_person keeps these facts for one instance of the person only.\n  SELECT SPLIT(user_id, '#')[OFFSET(0)] AS instance_id,\n    DATE(power_user_since) AS person_power_user_since,\n    workflows_created AS person_workflows_created\n  FROM person\n  WHERE user_id IS NOT NULL\n),\nteam AS (\n  -- One person can have several user rows with the same email (cloud). Count people, not rows.\n  SELECT d.instance_id, COUNT(DISTINCT COALESCE(LOWER(TRIM(d.email)), d.user_id)) AS users_on_instance\n  FROM `n8n-telemetry.marts.dim_users` d\n  JOIN ids USING (instance_id)\n  GROUP BY d.instance_id\n),\ninst AS (\n  SELECT ids.instance_id, i.deployment, i.offering, i.current_plan_name AS plan_name,\n    IF(i.deployment = 'cloud', i.subscription_status, NULL) AS cloud_subscription_status,\n    IF(i.deployment = 'cloud', i.cloud_username, NULL) AS cloud_instance_name,\n    i.product_country AS country,\n    i.instance_first_seen_date AS first_seen, i.instance_last_seen_date AS last_seen,\n    ids.is_owner, t.users_on_instance,\n    s.person_started, l.person_power_user_since, l.person_workflows_created,\n    IFNULL(a.person_prod_workflows_28d, 0) AS person_prod_workflows_28d,\n    IFNULL(a.person_prod_executions_28d, 0) AS person_prod_executions_28d,\n    IFNULL(a.instance_prod_workflows_28d, 0) AS instance_prod_workflows_28d,\n    IFNULL(a.instance_prod_executions_28d, 0) AS instance_prod_executions_28d\n  FROM ids\n  LEFT JOIN `n8n-telemetry.marts.dim_instances` i USING (instance_id)\n  LEFT JOIN act a USING (instance_id)\n  LEFT JOIN lifetime l USING (instance_id)\n  LEFT JOIN seen s USING (instance_id)\n  LEFT JOIN team t USING (instance_id)\n),\nsf AS (\n  SELECT s.account_name, s.account_type, COALESCE(s.enriched_industry, s.industry) AS industry, s.number_of_employees\n  FROM `n8n-telemetry.marts.dim_salesforce_account_daily` s\n  JOIN person p ON s.account_id = p.account_id\n  WHERE s.day >= DATE_SUB(CURRENT_DATE(), INTERVAL 7 DAY)\n  QUALIFY ROW_NUMBER() OVER (PARTITION BY s.account_id ORDER BY s.day DESC) = 1\n),\nnps_scores AS (\n  SELECT n.response_date, n.nps_score, n.instance_id\n  FROM `n8n-telemetry.marts.fct_nps_survey_responses` n\n  JOIN u USING (user_id)\n),\nnps_comments AS (\n  SELECT DATE(r.timestamp) AS response_date, SAFE_CAST(NULLIF(r.nps, '') AS INT64) AS nps_score, TRIM(r.feedback) AS comment\n  FROM `n8n-telemetry.rudder_schema.user_responded_value_survey_feedback` r\n  JOIN u USING (user_id)\n  WHERE TRIM(IFNULL(r.feedback, '')) != ''\n)\nSELECT TO_JSON_STRING(t) AS profile_json FROM (\nSELECT\n  LOWER(TRIM(@email)) AS email,\n  (SELECT COUNT(*) FROM inst) AS instance_count,\n  (SELECT COUNTIF(deployment = 'cloud') FROM inst) AS cloud_instance_count,\n  (SELECT COUNTIF(deployment = 'self_hosted') FROM inst) AS self_hosted_instance_count,\n  (SELECT COUNTIF(instance_prod_workflows_28d > 0) FROM inst) AS instances_with_prod_activity_28d,\n  (SELECT AS STRUCT COALESCE(sf.account_name, p.company_name) AS name, COALESCE(sf.account_type, p.company_account_type) AS account_type,\n      sf.industry, sf.number_of_employees\n   FROM person p LEFT JOIN sf ON TRUE\n   WHERE COALESCE(sf.account_name, p.company_name) IS NOT NULL) AS company,\n  ARRAY(SELECT AS STRUCT * FROM inst ORDER BY instance_prod_executions_28d DESC, last_seen DESC LIMIT 10) AS instances,\n  (SELECT AS STRUCT survey_responded_at, survey_deployment, role, company_size, company_industry, automation_goal,\n      technical_skills, ai_tools, knows_automation_goal, prior_n8n_use, acquisition_source\n   FROM u WHERE survey_responded_at IS NOT NULL ORDER BY survey_responded_at DESC LIMIT 1) AS onboarding_survey,\n  ARRAY(SELECT AS STRUCT response_date, nps_score FROM nps_scores ORDER BY response_date DESC LIMIT 5) AS nps_scores,\n  ARRAY(SELECT AS STRUCT response_date, nps_score, comment FROM nps_comments ORDER BY response_date DESC LIMIT 5) AS nps_comments\n) t\n",
-        "options": {
-          "queryParameters": {
-            "namedParameters": [
-              {
-                "name": "email",
-                "value": "={{ $json.email }}"
-              }
-            ]
-          },
-          "maximumBytesBilled": "60000000000",
-          "timeoutMs": 120000
-        }
-      },
-      "credentials": {
-        "googleApi": {
-          "id": "0pCOXJXMqCYd7C37",
-          "name": "BigQuery n8n Service Account"
-        }
-      }
-    },
-    {
       "id": "99a80597-07ec-4471-a4b5-8624de1bef7d",
       "name": "Earlier Sessions",
       "type": "n8n-nodes-base.postgres",
@@ -159,6 +120,45 @@
         "mode": "runOnceForAllItems",
         "jsCode": "return [{ json: { email: $('Normalize Email').first().json.email, found: false, error: 'This is not a valid email address. Give one email address, for example name@example.com.' } }];"
       }
+    },
+    {
+      "id": "b94fa805-881c-4fd3-b693-cbe2639cfe71",
+      "name": "Profile Query",
+      "type": "n8n-nodes-base.googleBigQuery",
+      "typeVersion": 2.1,
+      "position": [
+        672,
+        0
+      ],
+      "parameters": {
+        "authentication": "serviceAccount",
+        "resource": "database",
+        "operation": "executeQuery",
+        "projectId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "n8n-telemetry"
+        },
+        "sqlQuery": "-- DWN-90 ParticipantProfile: facts about one email. Parameter: @email.\nWITH u AS (\n  SELECT user_id, instance_id, is_owner, created_at, survey_responded_at, survey_deployment, role, company_size,\n    company_industry, automation_goal, technical_skills, ai_tools, knows_automation_goal, prior_n8n_use, acquisition_source\n  FROM `n8n-telemetry.marts.dim_users`\n  WHERE LOWER(TRIM(email)) = LOWER(TRIM(@email))\n),\nids AS (\n  SELECT instance_id, LOGICAL_OR(IFNULL(is_owner, FALSE)) AS is_owner\n  FROM u WHERE instance_id IS NOT NULL GROUP BY instance_id\n),\nperson_users AS (\n  SELECT DISTINCT user_id FROM u\n),\nseen AS (\n  -- One person can have several user rows on one instance. Take the first one.\n  SELECT instance_id, DATE(MIN(created_at)) AS person_started\n  FROM u WHERE instance_id IS NOT NULL GROUP BY instance_id\n),\nact AS (\n  SELECT f.instance_id,\n    COUNT(DISTINCT IF(f.prod_success_count_clean > 0 AND pu.user_id IS NOT NULL, f.workflow_id, NULL)) AS person_prod_workflows_28d,\n    SUM(IF(pu.user_id IS NOT NULL, IFNULL(f.prod_success_count, 0) + IFNULL(f.prod_error_count, 0), 0)) AS person_prod_executions_28d,\n    COUNT(DISTINCT IF(f.prod_success_count_clean > 0, f.workflow_id, NULL)) AS instance_prod_workflows_28d,\n    SUM(IFNULL(f.prod_success_count, 0) + IFNULL(f.prod_error_count, 0)) AS instance_prod_executions_28d\n  FROM `n8n-telemetry.marts.fct_workflow_executions_daily` f\n  JOIN ids USING (instance_id)\n  LEFT JOIN person_users pu ON pu.user_id = f.user_id\n  WHERE f.execution_date >= DATE_SUB(CURRENT_DATE(), INTERVAL 28 DAY)\n  GROUP BY f.instance_id\n),\nperson AS (\n  SELECT company_name, company_account_type, COALESCE(sfdc_account_id, rosetta_primary_account_id) AS account_id,\n    user_id, power_user_since, workflows_created\n  FROM `n8n-telemetry.marts.dim_cio_person`\n  WHERE email = LOWER(TRIM(@email))\n  LIMIT 1\n),\nlifetime AS (\n  -- marts.dim_cio_person keeps these facts for one instance of the person only.\n  SELECT SPLIT(user_id, '#')[OFFSET(0)] AS instance_id,\n    DATE(power_user_since) AS person_power_user_since,\n    workflows_created AS person_workflows_created\n  FROM person\n  WHERE user_id IS NOT NULL\n),\nteam AS (\n  -- One person can have several user rows with the same email (cloud). Count people, not rows.\n  SELECT d.instance_id, COUNT(DISTINCT COALESCE(LOWER(TRIM(d.email)), d.user_id)) AS users_on_instance\n  FROM `n8n-telemetry.marts.dim_users` d\n  JOIN ids USING (instance_id)\n  GROUP BY d.instance_id\n),\ninst AS (\n  SELECT ids.instance_id, i.deployment, i.offering, i.current_plan_name AS plan_name,\n    IF(i.deployment = 'cloud', i.subscription_status, NULL) AS cloud_subscription_status,\n    IF(i.deployment = 'cloud', i.cloud_username, NULL) AS cloud_instance_name,\n    i.product_country AS country,\n    i.instance_first_seen_date AS first_seen, i.instance_last_seen_date AS last_seen,\n    ids.is_owner, t.users_on_instance,\n    s.person_started, l.person_power_user_since, l.person_workflows_created,\n    IFNULL(a.person_prod_workflows_28d, 0) AS person_prod_workflows_28d,\n    IFNULL(a.person_prod_executions_28d, 0) AS person_prod_executions_28d,\n    IFNULL(a.instance_prod_workflows_28d, 0) AS instance_prod_workflows_28d,\n    IFNULL(a.instance_prod_executions_28d, 0) AS instance_prod_executions_28d\n  FROM ids\n  LEFT JOIN `n8n-telemetry.marts.dim_instances` i USING (instance_id)\n  LEFT JOIN act a USING (instance_id)\n  LEFT JOIN lifetime l USING (instance_id)\n  LEFT JOIN seen s USING (instance_id)\n  LEFT JOIN team t USING (instance_id)\n),\nsf AS (\n  SELECT s.account_name, s.account_type, COALESCE(s.enriched_industry, s.industry) AS industry, s.number_of_employees\n  FROM `n8n-telemetry.marts.dim_salesforce_account_daily` s\n  JOIN person p ON s.account_id = p.account_id\n  WHERE s.day >= DATE_SUB(CURRENT_DATE(), INTERVAL 7 DAY)\n  QUALIFY ROW_NUMBER() OVER (PARTITION BY s.account_id ORDER BY s.day DESC) = 1\n),\nnps_scores AS (\n  SELECT n.response_date, n.nps_score, n.instance_id\n  FROM `n8n-telemetry.marts.fct_nps_survey_responses` n\n  JOIN u USING (user_id)\n),\nnps_comments AS (\n  SELECT DATE(r.timestamp) AS response_date, SAFE_CAST(NULLIF(r.nps, '') AS INT64) AS nps_score, TRIM(r.feedback) AS comment\n  FROM `n8n-telemetry.rudder_schema.user_responded_value_survey_feedback` r\n  JOIN u USING (user_id)\n  WHERE TRIM(IFNULL(r.feedback, '')) != ''\n)\nSELECT TO_JSON_STRING(t) AS profile_json FROM (\nSELECT\n  LOWER(TRIM(@email)) AS email,\n  (SELECT COUNT(*) FROM inst) AS instance_count,\n  (SELECT COUNTIF(deployment = 'cloud') FROM inst) AS cloud_instance_count,\n  (SELECT COUNTIF(deployment = 'self_hosted') FROM inst) AS self_hosted_instance_count,\n  (SELECT COUNTIF(instance_prod_workflows_28d > 0) FROM inst) AS instances_with_prod_activity_28d,\n  (SELECT AS STRUCT COALESCE(sf.account_name, p.company_name) AS name, COALESCE(sf.account_type, p.company_account_type) AS account_type,\n      sf.industry, sf.number_of_employees\n   FROM person p LEFT JOIN sf ON TRUE\n   WHERE COALESCE(sf.account_name, p.company_name) IS NOT NULL) AS company,\n  ARRAY(SELECT AS STRUCT * FROM inst ORDER BY instance_prod_executions_28d DESC, last_seen DESC LIMIT 10) AS instances,\n  (SELECT AS STRUCT survey_responded_at, survey_deployment, role, company_size, company_industry, automation_goal,\n      technical_skills, ai_tools, knows_automation_goal, prior_n8n_use, acquisition_source\n   FROM u WHERE survey_responded_at IS NOT NULL ORDER BY survey_responded_at DESC LIMIT 1) AS onboarding_survey,\n  ARRAY(SELECT AS STRUCT response_date, nps_score FROM nps_scores ORDER BY response_date DESC LIMIT 5) AS nps_scores,\n  ARRAY(SELECT AS STRUCT response_date, nps_score, comment FROM nps_comments ORDER BY response_date DESC LIMIT 5) AS nps_comments\n) t\n",
+        "options": {
+          "queryParameters": {
+            "namedParameters": [
+              {
+                "name": "email",
+                "value": "={{ $json.email }}"
+              }
+            ]
+          },
+          "maximumBytesBilled": "60000000000",
+          "timeoutMs": 120000
+        }
+      },
+      "credentials": {
+        "googleApi": {
+          "id": "0pCOXJXMqCYd7C37",
+          "name": "BigQuery n8n Service Account"
+        }
+      }
     }
   ],
   "connections": {
@@ -202,22 +202,22 @@
         ]
       ]
     },
-    "Profile Query": {
+    "Earlier Sessions": {
       "main": [
         [
           {
-            "node": "Earlier Sessions",
+            "node": "Shape Output",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Earlier Sessions": {
+    "Profile Query": {
       "main": [
         [
           {
-            "node": "Shape Output",
+            "node": "Earlier Sessions",
             "type": "main",
             "index": 0
           }
@@ -230,7 +230,7 @@
     "availableInMCP": true
   },
   "triggerCount": 0,
-  "versionId": "e5687942-fe43-4951-bb28-1590fe47f34b",
+  "versionId": "e6949695-d279-40b7-9862-aaa6058db053",
   "owner": {
     "type": "team",
     "teamId": "2uAQ2XYnaFVSte2z",

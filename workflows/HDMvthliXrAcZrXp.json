@@ -1595,6 +1595,198 @@
         -880,
         -320
       ]
+    },
+    {
+      "id": "1dd3198c-a4e2-425c-aea8-f4ce26c24f18",
+      "name": "follow_topic",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        -1264,
+        -720
+      ],
+      "parameters": {
+        "description": "Lets a team (or a personal space) follow a topic in research sessions: an interest (a topic to learn about, for example for next quarter), a key result of the team's OKRs, or an area the team owns. Darwin then looks for evidence in this quarter's research sessions, and the patterns with video clips show on the team's page in Pidgeon Head; new evidence is added each week.\n\nUse it when a user says they want to follow, track or learn about a topic, or gives you their team's OKRs or areas.\n\nAlways two steps:\n1. action \"draft\": Darwin drafts 3 to 5 research questions. Show them to the user as a numbered list and ask them to confirm or change them. If the result has a clarify question, ask it.\n2. action \"create\": only after the user explicitly confirms, with the final questions (one per line). Never create without a confirmation.\nFor several key results, do one draft and one create for each key result.\nIf you do not know the team or space, ask. If it does not exist, offer to create it with manage_team (a personal space for one person's own topics).\n\nParameters:\n- action (string, required): \"draft\" or \"create\".\n- team (string, required): the team or personal space name.\n- kind (string, required): \"interest\", \"okr\" or \"responsibility\".\n- title (string, required): the topic, the key result text, or the area name.\n- why (string): why it is important now, or which decision it helps; for an area, what is in it.\n- questions (string): for create only, the confirmed questions, one per line.",
+        "workflowId": {
+          "__rl": true,
+          "value": "nmxOydMaYwsE2e6V",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/nmxOydMaYwsE2e6V",
+          "cachedResultName": "Darwin — Follow Topic"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "action": "={{ $fromAI('action', '\"draft\" or \"create\". Create only after the user confirmed the questions.', 'string') }}",
+            "team": "={{ $fromAI('team', 'The team name, for example Context.', 'string') }}",
+            "kind": "={{ $fromAI('kind', 'interest, okr or responsibility.', 'string') }}",
+            "title": "={{ $fromAI('title', 'The topic, the key result text, or the area name.', 'string') }}",
+            "why": "={{ $fromAI('why', 'Why it is important now or which decision it helps; for an area, what is in it. Empty if unknown.', 'string') }}",
+            "questions": "={{ $fromAI('questions', 'For create only: the confirmed research questions, one per line. Empty for draft.', 'string') }}",
+            "slack_user": "={{ $('Sub').item.json.user }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "action",
+              "displayName": "action",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "team",
+              "displayName": "team",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "kind",
+              "displayName": "kind",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "title",
+              "displayName": "title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "why",
+              "displayName": "why",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "questions",
+              "displayName": "questions",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "slack_user",
+              "displayName": "slack_user",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      }
+    },
+    {
+      "id": "af7d3171-af61-4d5d-b2d3-78ddba6580ed",
+      "name": "manage_team",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        -1264,
+        -900
+      ],
+      "parameters": {
+        "description": "Lists, creates or renames a team or a personal space on Pidgeon Head's team pages. A team page (or a personal space, for example a space where one person follows their own topics) holds the topics that it follows with follow_topic: OKR key results, areas and interests.\n\nUse it when a user asks which teams exist, wants a new team or a personal space for their own topics, or wants to rename a team. Before you create one, check with action \"list\" that it does not exist yet, and confirm the name with the user. Renaming moves all topics and evidence to the new name.\n\nParameters:\n- action (string, required): \"list\", \"create\" or \"rename\".\n- name (string): for create, the new name; for rename, the current name.\n- new_name (string): for rename only.\n- kind (string): for create, \"team\" or \"personal\".",
+        "workflowId": {
+          "__rl": true,
+          "value": "qd3dd7MzhTACMQ27",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/qd3dd7MzhTACMQ27",
+          "cachedResultName": "Darwin — Manage Team"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "action": "={{ $fromAI('action', 'list, create or rename.', 'string') }}",
+            "name": "={{ $fromAI('name', 'For create: the new name. For rename: the current name. Empty for list.', 'string') }}",
+            "new_name": "={{ $fromAI('new_name', 'For rename only: the new name.', 'string') }}",
+            "kind": "={{ $fromAI('kind', 'For create: team or personal.', 'string') }}",
+            "slack_user": "={{ $('Sub').item.json.user }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "action",
+              "displayName": "action",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "new_name",
+              "displayName": "new_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "kind",
+              "displayName": "kind",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "slack_user",
+              "displayName": "slack_user",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      }
     }
   ],
   "connections": {
@@ -1965,6 +2157,28 @@
           }
         ]
       ]
+    },
+    "follow_topic": {
+      "ai_tool": [
+        [
+          {
+            "node": "darwin",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "manage_team": {
+      "ai_tool": [
+        [
+          {
+            "node": "darwin",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "settings": {
@@ -1977,7 +2191,7 @@
     "binaryMode": "separate"
   },
   "triggerCount": 0,
-  "versionId": "c777060f-0af8-49a1-94e2-ff042da07d87",
+  "versionId": "d9877c53-1bc0-4fd2-88a8-2d0c3f507765",
   "owner": {
     "type": "team",
     "teamId": "2uAQ2XYnaFVSte2z",
